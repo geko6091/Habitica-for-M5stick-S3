@@ -33,7 +33,7 @@ A pocket-sized, real-world productivity hub built for the **M5StickC-Plus2** tha
 ## 🛠️ Hardware & Library Requirements
 
 ### Hardware
-* **M5StickC-Plus2** (with built-in speaker/buzzer)
+* **M5Stick-S3** (with built-in speaker/buzzer)
 
 ### Required Arduino IDE Libraries
 Before flashing, open your **Library Manager** (`Sketch -> Include Library -> Manage Libraries`) and install:
@@ -45,7 +45,7 @@ Before flashing, open your **Library Manager** (`Sketch -> Include Library -> Ma
 ## 🚀 Setup Instructions
 
 1. **Clone or Download** this repository.
-2. Open `sketch_jul01a.ino` in your Arduino IDE.
+2. Copy `Code` and paste in your Arduino IDE.
 3. Select your board under `Tools -> Board -> M5Stack -> M5StampS3` (or the specific configuration matching your S3 module setup).
 4. Update the **CONFIGURATION** block at the very top of the script with your local network credentials and private Habitica API keys:
 
