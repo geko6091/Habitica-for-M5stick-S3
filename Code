@@ -1,0 +1,279 @@
+#include <M5Unified.h>
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <ArduinoJson.h>
+
+// --- CONFIGURATION ---
+const char* ssid     = "YOUR_WIFI_SSID";          // Your Wi-Fi name
+const char* password = "YOUR_WIFI_PASSWORD";      // Your Wi-Fi password
+
+const char* habiticaUser = "YOUR_HABITICA_USER_ID";   // Paste your Habitica User ID
+const char* habiticaKey  = "YOUR_HABITICA_API_TOKEN";  // Paste your Habitica API Token
+// ---------------------
+
+enum HabiticaMode { DAILIES, HABITS, TODOS };
+HabiticaMode currentMode = DAILIES;
+
+struct HabiticaTask {
+  String id;
+  String text;
+};
+
+HabiticaTask tasks[15]; 
+int taskCount = 0;
+int currentTaskIdx = 0;
+
+// Quick helper to play an 8-bit chime
+void playSuccessChime() {
+  M5.Speaker.setVolume(64); // Set volume (0-255)
+  
+  M5.Speaker.tone(523.25, 100);  // Note C5
+  delay(100);
+  M5.Speaker.tone(659.25, 100);  // Note E5
+  delay(100);
+  M5.Speaker.tone(783.99, 150);  // Note G5
+  delay(150);
+  M5.Speaker.tone(1046.50, 250); // Note C6
+  delay(250);
+  
+  M5.Speaker.stop(); // Turn off buzzer
+}
+
+void setup() {
+  auto cfg = M5.config();
+  M5.begin(cfg);
+  
+  M5.Speaker.begin();
+  
+  M5.Display.setRotation(3); 
+  M5.Display.setTextSize(2);
+  M5.Display.fillScreen(BLACK);
+
+  M5.Display.print("Connecting to WiFi");
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    M5.Display.print(".");
+  }
+  
+  M5.Display.fillScreen(BLACK);
+  M5.Display.println("Connected!");
+  delay(1000);
+  fetchTasks();
+}
+
+void loop() {
+  M5.update();
+
+  // 1. CLICK side button (BtnB) -> Next item in current list
+  if (M5.BtnB.wasClicked()) {
+    if (taskCount > 0) {
+      currentTaskIdx = (currentTaskIdx + 1) % taskCount;
+      drawScreen();
+    }
+  }
+
+  // 2. HOLD side button (BtnB) -> Swap Modes (Dailies -> Habits -> To-Dos)
+  if (M5.BtnB.wasHold()) {
+    if (currentMode == DAILIES) currentMode = HABITS;
+    else if (currentMode == HABITS) currentMode = TODOS;
+    else if (currentMode == TODOS) currentMode = DAILIES;
+    
+    M5.Display.fillScreen(BLACK);
+    M5.Display.setCursor(10, 50);
+    M5.Display.setTextColor(YELLOW);
+    M5.Display.print("Switching to:\n ");
+    M5.Display.setTextColor(WHITE);
+    if (currentMode == DAILIES) M5.Display.print("DAILIES");
+    if (currentMode == HABITS) M5.Display.print("HABITS");
+    if (currentMode == TODOS) M5.Display.print("TO-DOS");
+    
+    delay(800);
+    fetchTasks();
+  }
+
+  // 3. CLICK main button (BtnA) -> Manual Refresh
+  if (M5.BtnA.wasClicked()) {
+    fetchTasks();
+  }
+
+  // 4. HOLD main button (BtnA) -> Complete/Score Task
+  if (M5.BtnA.wasHold()) {
+    if (taskCount > 0 && currentTaskIdx < taskCount) {
+      M5.Display.fillRect(0, 110, M5.Display.width(), 20, BLACK);
+      M5.Display.setCursor(10, 110);
+      M5.Display.setTextSize(1);
+      M5.Display.setTextColor(YELLOW);
+      M5.Display.print("Sending score up...");
+      M5.Display.setTextSize(2);
+      
+      completeTask(tasks[currentTaskIdx].id);
+    }
+  }
+}
+
+void fetchTasks() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  WiFiClientSecure client;
+  client.setInsecure(); 
+  HTTPClient http;
+  
+  String url = "https://habitica.com/api/v3/tasks/user?type=";
+  if (currentMode == DAILIES) url += "dailys";
+  else if (currentMode == HABITS) url += "habits";
+  else if (currentMode == TODOS) url += "todos";
+  
+  http.begin(client, url);
+  http.addHeader("x-api-user", habiticaUser);
+  http.addHeader("x-api-key", habiticaKey);
+  http.addHeader("x-client", "M5StickS3-HabiticaClient"); 
+  
+  int httpResponseCode = http.GET();
+  
+  if (httpResponseCode == 200) {
+    String payload = http.getString();
+    
+    // Updated to standard modern JsonDocument structure
+    JsonDocument doc; 
+    DeserializationError error = deserializeJson(doc, payload);
+    
+    if (!error) {
+      taskCount = 0;
+      JsonArray dataArray = doc["data"].as<JsonArray>();
+      
+      for (JsonObject task : dataArray) {
+        if (taskCount >= 15) break;
+        
+        if (currentMode == HABITS) {
+          tasks[taskCount].id = task["id"].as<String>();
+          tasks[taskCount].text = task["text"].as<String>();
+          taskCount++;
+        } else {
+          bool completed = task["completed"]; 
+          if (!completed) {
+            tasks[taskCount].id = task["id"].as<String>();
+            tasks[taskCount].text = task["text"].as<String>();
+            taskCount++;
+          }
+        }
+      }
+      currentTaskIdx = 0;
+      drawScreen();
+    } else {
+      M5.Display.fillScreen(BLACK);
+      M5.Display.setCursor(10, 10);
+      M5.Display.setTextColor(RED);
+      M5.Display.print("JSON Parse Fail");
+    }
+  } else {
+    M5.Display.fillScreen(BLACK);
+    M5.Display.setCursor(10, 10);
+    M5.Display.setTextColor(RED);
+    M5.Display.printf("Sync Error: %d", httpResponseCode);
+  }
+  http.end();
+}
+
+void completeTask(String taskId) {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  
+  String url = "https://habitica.com/api/v3/tasks/" + taskId + "/score/up";
+  http.begin(client, url);
+  
+  http.addHeader("x-api-user", habiticaUser);
+  http.addHeader("x-api-key", habiticaKey);
+  http.addHeader("x-client", "M5StickS3-HabiticaClient"); 
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("Content-Length", "0"); 
+  
+  int httpResponseCode = http.POST("");
+  
+  if (httpResponseCode == 200 || httpResponseCode == 201) {
+    M5.Display.fillScreen(GREEN);
+    M5.Display.setTextColor(BLACK);
+    M5.Display.setTextDatum(middle_center);
+    M5.Display.drawString("SUCCESS! +1", M5.Display.width() / 2, M5.Display.height() / 2 - 10);
+    M5.Display.drawString("+XP & GOLD", M5.Display.width() / 2, M5.Display.height() / 2 + 15);
+    
+    playSuccessChime();
+    fetchTasks();
+  } else {
+    M5.Display.fillScreen(BLACK);
+    M5.Display.setTextColor(RED);
+    M5.Display.setCursor(10, 10);
+    M5.Display.printf("Fail Code: %d", httpResponseCode);
+    delay(3000);
+    fetchTasks(); 
+  }
+  http.end();
+}
+
+void drawScreen() {
+  M5.Display.fillScreen(BLACK);
+  M5.Display.setTextDatum(top_left);
+  
+  uint32_t bannerColor = PURPLE;
+  String modeName = "DAILIES";
+  if (currentMode == HABITS) { bannerColor = BLUE; modeName = "HABITS"; }
+  if (currentMode == TODOS)  { bannerColor = ORANGE; modeName = "TO-DOS"; }
+
+  M5.Display.fillRect(0, 0, M5.Display.width(), 32, bannerColor);
+  M5.Display.setTextColor(WHITE);
+  M5.Display.setCursor(10, 8);
+  M5.Display.printf("%s (%d)", modeName.c_str(), taskCount);
+
+  if (taskCount == 0) {
+    M5.Display.setTextColor(GREEN);
+    M5.Display.setCursor(10, 60);
+    M5.Display.print("ALL CLEAR! :D");
+  } else {
+    M5.Display.setCursor(10, 42);
+    M5.Display.setTextColor(YELLOW);
+    M5.Display.printf("[%d/%d] TARGET:", currentTaskIdx + 1, taskCount);
+    
+    M5.Display.setTextColor(WHITE);
+    M5.Display.setTextSize(2);
+    
+    String fullText = tasks[currentTaskIdx].text;
+    int startY = 68; 
+    int startX = 10;
+    int maxCharsPerLine = 18; 
+    
+    String currentLine = "";
+    int wordStart = 0;
+    
+    for (int i = 0; i <= fullText.length(); i++) {
+      if (i == fullText.length() || fullText.charAt(i) == ' ') {
+        String word = fullText.substring(wordStart, i);
+        
+        if (currentLine.length() + word.length() + (currentLine.length() > 0 ? 1 : 0) <= maxCharsPerLine) {
+          if (currentLine.length() > 0) currentLine += " ";
+          currentLine += word;
+        } else {
+          M5.Display.setCursor(startX, startY);
+          M5.Display.print(currentLine);
+          startY += 18; 
+          currentLine = word; 
+        }
+        wordStart = i + 1;
+      }
+    }
+    
+    if (currentLine.length() > 0 && startY < 115) {
+      M5.Display.setCursor(startX, startY);
+      M5.Display.print(currentLine);
+    }
+    
+    M5.Display.setTextSize(1);
+    M5.Display.setCursor(10, 122);
+    M5.Display.setTextColor(LIGHTGREY);
+    M5.Display.print("Hold Side: Swap List | Hold M5: Check");
+    M5.Display.setTextSize(2); 
+  }
+}
